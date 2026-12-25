@@ -12,27 +12,37 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.network.message.ChatVisibility;
 import net.minecraft.text.Text;
 import net.ravenclaw.ravenclawspingequalizer.PingEqualizerState;
 import net.ravenclaw.ravenclawspingequalizer.net.PingEqualizerControlPayload;
+import net.ravenclaw.ravenclawspingequalizer.net.PingEqualizerHelloPayload;
 import net.ravenclaw.ravenclawspingequalizer.net.PingEqualizerStateQueryPayload;
 import net.ravenclaw.ravenclawspingequalizer.net.PingEqualizerStateResponsePayload;
+import net.ravenclaw.ravenclawspingequalizer.net.PingEqualizerStateUpdatePayload;
 
 public class RavenclawsPingEqualizerClient implements ClientModInitializer {
 
+    private final ServerStateReporter serverReporter = new ServerStateReporter();
     private String lastMessage = "";
+    private boolean showReset = false;
 
     @Override
     public void onInitializeClient() {
         PayloadTypeRegistry.playS2C().register(PingEqualizerControlPayload.ID, PingEqualizerControlPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(PingEqualizerStateQueryPayload.ID, PingEqualizerStateQueryPayload.CODEC);
         PayloadTypeRegistry.playC2S().register(PingEqualizerStateResponsePayload.ID, PingEqualizerStateResponsePayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(PingEqualizerHelloPayload.ID, PingEqualizerHelloPayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(PingEqualizerStateUpdatePayload.ID, PingEqualizerStateUpdatePayload.CODEC);
         ClientPlayNetworking.registerGlobalReceiver(PingEqualizerControlPayload.ID, (payload, context) -> {
             context.client().execute(() -> {
+                serverReporter.onServerPacket();
                 PingEqualizerState state = PingEqualizerState.getInstance();
                 boolean wasEnabled = state.isServerEnabled();
                 state.setServerEnabled(payload.enabled());
+                serverReporter.requestUpdate();
                 if (wasEnabled != payload.enabled()) {
+                    lastMessage = "";
                     sendLocalMessage(payload.enabled()
                             ? "Ping Equalizer enabled by server."
                             : "\u00A7cPing Equalizer disabled by server.");
@@ -41,6 +51,7 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
         });
         ClientPlayNetworking.registerGlobalReceiver(PingEqualizerStateQueryPayload.ID, (payload, context) -> {
             context.client().execute(() -> {
+                serverReporter.onServerPacket();
                 PingEqualizerState state = PingEqualizerState.getInstance();
                 ClientPlayNetworking.send(new PingEqualizerStateResponsePayload(
                         payload.requestId(),
@@ -53,16 +64,19 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
             });
         });
 
-        ClientTickEvents.END_CLIENT_TICK.register(client -> PingEqualizerState.getInstance().tick(client));
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            PingEqualizerState.getInstance().tick(client);
+            serverReporter.tick(client);
+            if (showReset && client.player != null) {
+                showReset = false;
+                sendLocalMessage("Ping Equalizer disabled after switching servers.");
+            }
+        });
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             lastMessage = "";
-            PingEqualizerState.getInstance().resetServerControl();
-        });
-
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
-            lastMessage = "";
-            PingEqualizerState.getInstance().resetServerControl();
+            serverReporter.reset();
+            showReset = PingEqualizerState.getInstance().onServerJoined();
         });
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
@@ -74,8 +88,8 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
                                                 if (!ensureServerEnabled()) {
                                                     return 0;
                                                 }
-                                                if (isChatCommandsOnly()) {
-                                                    sendLocalMessage("\u00A7cChat is set to commands-only; mod changes must be announced publicly; command blocked.");
+                                                if (isChatRestricted()) {
+                                                    sendLocalMessage("\u00A7cSet your chat to Shown to use this. Changes are announced in public chat.");
                                                     return 0;
                                                 }
                                                 int amount = IntegerArgumentType.getInteger(ctx, "amount");
@@ -88,10 +102,10 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
                                                         notifyStateChange("Disabled.");
                                                     }
                                                 } else if (state.isAddingDelay(amount)) {
-                                                    logNoChange("Ping Equalizer already adding " + amount + "ms delay.");
+                                                    logNoChange("Ping Equalizer already adding " + state.getTargetMs() + "ms delay.");
                                                 } else {
                                                     state.setAddPing(amount);
-                                                    notifyStateChange("Added " + amount + "ms delay.");
+                                                    notifyStateChange("Added " + state.getTargetMs() + "ms delay.");
                                                 }
                                                 return 1;
                                             })
@@ -103,8 +117,8 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
                                                 if (!ensureServerEnabled()) {
                                                     return 0;
                                                 }
-                                                if (isChatCommandsOnly()) {
-                                                    sendLocalMessage("\u00A7cChat is set to commands-only; mod changes must be announced publicly; command blocked.");
+                                                if (isChatRestricted()) {
+                                                    sendLocalMessage("\u00A7cSet your chat to Shown to use this. Changes are announced in public chat.");
                                                     return 0;
                                                 }
                                                 int amount = IntegerArgumentType.getInteger(ctx, "amount");
@@ -137,8 +151,8 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
                                         if (!ensureServerEnabled()) {
                                             return 0;
                                         }
-                                        if (isChatCommandsOnly()) {
-                                            sendLocalMessage("\u00A7cChat is set to commands-only; mod changes must be announced publicly; command blocked.");
+                                        if (isChatRestricted()) {
+                                            sendLocalMessage("\u00A7cSet your chat to Shown to use this. Changes are announced in public chat.");
                                             return 0;
                                         }
                                         PingEqualizerState state = PingEqualizerState.getInstance();
@@ -176,7 +190,9 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
     private static void sendLocalMessage(String message) {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client.player != null) {
-            client.player.sendMessage(Text.literal(message), false);
+            // Hidden chat hides these messages too, so they go above the hotbar
+            boolean aboveHotbar = client.options.getChatVisibility().getValue() == ChatVisibility.HIDDEN;
+            client.player.sendMessage(Text.literal(message), aboveHotbar);
         }
     }
 
@@ -200,17 +216,11 @@ public class RavenclawsPingEqualizerClient implements ClientModInitializer {
         sendLocalMessage(message);
     }
 
-    private boolean isChatCommandsOnly() {
+    private boolean isChatRestricted() {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc == null || mc.options == null) {
             return false;
         }
-        try {
-            java.lang.reflect.Field f = mc.options.getClass().getField("chatVisibility");
-            Object v = f.get(mc.options);
-            return v != null && "SYSTEM".equalsIgnoreCase(v.toString());
-        } catch (Exception e) {
-            return false;
-        }
+        return mc.options.getChatVisibility().getValue() != ChatVisibility.FULL;
     }
 }
