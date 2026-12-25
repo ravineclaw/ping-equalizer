@@ -1,0 +1,4 @@
+name: petest
+version: "1"
+main: petest.PeTest
+api-version: "1.21"

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "petest",
+  "version": "1",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["petest.PeTestClient"]
+  },
+  "depends": {
+    "fabric-api": "*"
+  }
+}
