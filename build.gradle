@@ -1,11 +1,11 @@
 plugins {
-    id 'net.fabricmc.fabric-loom' version '1.17.14'
+    id 'net.fabricmc.fabric-loom' version '1.20.2'
     id 'maven-publish'
 }
 
-// Use mod_version plus the target Minecraft version as a +suffix so JARs are
-// named like archives_base_name-mod_version+minecraft_version.jar
-version = "${project.mod_version}+${project.minecraft_version}"
+// One jar covers every 26.x version, so it is named after the range instead of the
+// Minecraft version it is compiled against.
+version = "${project.mod_version}+26.x"
 group = project.maven_group
 
 base {
@@ -20,6 +20,14 @@ dependencies {
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+    testImplementation platform("org.junit:junit-bom:5.13.4")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+    useJUnitPlatform()
 }
 
 processResources {
